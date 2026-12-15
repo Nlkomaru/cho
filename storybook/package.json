@@ -18,7 +18,7 @@
   },
   "devDependencies": {
     "@storybook/addon-a11y": "^10.6.8",
-    "@storybook/addon-docs": "^10.6.8",
+    "@storybook/addon-docs": "^11.0.5",
     "@storybook/react-vite": "^10.6.8",
     "@tanstack/react-router": "catalog:",
     "@types/react": "^19.3.0",
