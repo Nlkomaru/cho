@@ -19,7 +19,7 @@
   "pnpm": {
     "overrides": {
       "vite": "npm:@voidzero-dev/vite-plus-core@latest",
-      "@tanstack/react-router": "1.170.46"
+      "@tanstack/react-router": "1.171.0"
     }
   }
 }
