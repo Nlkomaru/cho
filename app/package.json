@@ -34,7 +34,7 @@
     "@tanstack/react-start": "latest",
     "@tanstack/react-table": "^9.3.1",
     "better-auth": "1.7.27",
-    "drizzle-orm": "^0.44.7",
+    "drizzle-orm": "^0.45.2",
     "hono": "^4.13.20",
     "jose": "^6.2.18",
     "lucide-react": "^1.77.0",
