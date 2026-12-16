@@ -23,9 +23,9 @@ jobs:
     runs-on: ubuntu-latest
     name: Check
     steps:
-      - uses: actions/checkout@v5
+      - uses: actions/checkout@v7
 
-      - uses: voidzero-dev/setup-vp@v1.22.0
+      - uses: voidzero-dev/setup-vp@v1.22.1
         with:
           node-version-file: .node-version
           cache: true
@@ -67,7 +67,7 @@ jobs:
     runs-on: ubuntu-latest
     name: Deploy App Preview
     steps:
-      - uses: actions/checkout@v5
+      - uses: actions/checkout@v7
 
       - name: Load Production Secrets
         uses: nlkomaru/secret-manager@main
@@ -75,7 +75,7 @@ jobs:
           project: "cho"
           env: "production"
 
-      - uses: voidzero-dev/setup-vp@v1.22.0
+      - uses: voidzero-dev/setup-vp@v1.22.1
         with:
           node-version-file: .node-version
           cache: true
