@@ -44,7 +44,7 @@
   },
   "devDependencies": {
     "@cloudflare/vite-plugin": "2.0.3",
-    "@pandacss/dev": "^0.53.7",
+    "@pandacss/dev": "^2.7.0",
     "@tanstack/devtools-vite": "latest",
     "@tanstack/router-cli": "^1.168.2",
     "@types/node": "^26.6.12",
