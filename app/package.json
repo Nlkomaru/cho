@@ -32,7 +32,7 @@
     "@tanstack/react-router": "catalog:",
     "@tanstack/react-router-devtools": "latest",
     "@tanstack/react-start": "latest",
-    "@tanstack/react-table": "^9.3.1",
+    "@tanstack/react-table": "^9.3.3",
     "better-auth": "1.7.31",
     "drizzle-orm": "^0.45.4",
     "hono": "^5.0.3",
