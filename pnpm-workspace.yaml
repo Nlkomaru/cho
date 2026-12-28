@@ -5,10 +5,10 @@ packages:
 # Storybook が app のコンポーネントを描画するときに Router の context を
 # 同じ実体で共有できるよう、ワークスペース全体でバージョンを固定する。
 catalog:
-  "@tanstack/react-router": 1.171.0
+  "@tanstack/react-router": 1.172.1
 
 overrides:
-  "@tanstack/react-router": 1.171.0
+  "@tanstack/react-router": 1.172.1
 
 allowBuilds:
   esbuild: true
