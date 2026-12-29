@@ -75,6 +75,7 @@ export default defineConfig(({ isPreview, mode }) => {
                 : {}),
             }
           : {}),
+        AUTH_SERVER: bindings.worker({ worker: "mcp-auth" }),
         ASSETS: bindings.assets(),
       },
     },

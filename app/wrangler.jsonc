@@ -34,6 +34,7 @@
       "remote": true,
     },
   ],
+  "services": [{ "binding": "AUTH_SERVER", "service": "mcp-auth" }],
   "vars": {
     "INVENTIA_BASE_URL": "https://inventia.nikomaru.dev",
   },

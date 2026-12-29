@@ -1,37 +1,19 @@
 import { StreamableHTTPTransport } from "@hono/mcp";
 import { cors } from "hono/cors";
 import { Hono } from "hono";
-import { z } from "zod";
 
 import { createDbClient } from "../db/client";
 import { MAX_IMAGE_BYTES } from "../domain/image";
-import { mcpToolNameSchema } from "../domain/mcp";
+import { mcpToolNames, readOnlyMcpToolNames } from "../domain/mcp";
 import { imageIdSchema } from "../domain/recipe";
 import { createMediaImageRepository } from "../repositories/media-image-repository";
 import { verifySignedUploadUrl } from "../services/image-storage";
-import { createMcpTokenService } from "../services/mcp-tokens";
 import { createMcpServer } from "../services/mcp-tools";
 import { ImageUploadError, readLimited, schedulePurge, storeImage } from "../services/media-images";
 import { waitUntilOf } from "./image-routes";
-import type { ApiBindings } from "./index";
+import { MCP_WRITE_SCOPE, mcpOAuth, type McpOAuthEnvironment } from "./mcp-oauth";
 
-export const mcpRoutes = new Hono<{ Bindings: ApiBindings }>();
-
-const toolCallSchema = z
-  .object({
-    method: z.literal("tools/call"),
-    params: z.object({ name: z.string().min(1) }).passthrough(),
-  })
-  .passthrough();
-
-function calledToolNames(body: unknown): string[] {
-  const messages = Array.isArray(body) ? body : [body];
-  return messages.flatMap((message) => {
-    const parsed = toolCallSchema.safeParse(message);
-    if (!parsed.success || !mcpToolNameSchema.safeParse(parsed.data.params.name).success) return [];
-    return [parsed.data.params.name];
-  });
-}
+export const mcpRoutes = new Hono<McpOAuthEnvironment>();
 
 function allowedOrigin(origin: string | null, configured: string | undefined): boolean {
   if (origin === null) return true;
@@ -52,7 +34,7 @@ mcpRoutes.use(
     origin: (origin) => origin,
     allowMethods: ["POST", "GET", "OPTIONS"],
     allowHeaders: ["Authorization", "Content-Type", "Accept", "MCP-Protocol-Version"],
-    exposeHeaders: ["MCP-Protocol-Version", "MCP-Session-Id"],
+    exposeHeaders: ["WWW-Authenticate", "MCP-Protocol-Version", "MCP-Session-Id"],
     credentials: false,
     maxAge: 600,
   }),
@@ -60,31 +42,11 @@ mcpRoutes.use(
 
 mcpRoutes.get("/api/mcp", (context) => context.body(null, 405, { Allow: "POST, OPTIONS" }));
 
-mcpRoutes.post("/api/mcp", async (context) => {
-  const authorization = context.req.header("Authorization");
-  const token = authorization?.match(/^Bearer\s+(\S+)$/i)?.[1] ?? "";
-  if (!/^cho_mcp_[A-Za-z0-9_-]{20,80}$/.test(token))
-    return context.json({ error: "Unauthorized" }, 401);
-
-  const tokenService = createMcpTokenService(createDbClient(context.env.DB));
-  const principal = await tokenService.authenticate(token);
-  if (!principal) return context.json({ error: "Unauthorized" }, 401);
-
-  const body = await context.req.raw
-    .clone()
-    .json()
-    .catch(() => null);
-  try {
-    await Promise.all(
-      calledToolNames(body).map((toolName) =>
-        tokenService.recordToolCall(principal.id, mcpToolNameSchema.parse(toolName)),
-      ),
-    );
-  } catch {
-    return context.json({ error: "Usage recording failed" }, 503);
-  }
-
-  const server = createMcpServer(context.env, principal.allowedTools, {
+mcpRoutes.post("/api/mcp", mcpOAuth, async (context) => {
+  const allowedTools = context.get("mcpScopes").includes(MCP_WRITE_SCOPE)
+    ? mcpToolNames
+    : readOnlyMcpToolNames;
+  const server = createMcpServer(context.env, allowedTools, {
     origin: new URL(context.req.url).origin,
     waitUntil: waitUntilOf(context),
   });

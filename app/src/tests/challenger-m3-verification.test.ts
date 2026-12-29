@@ -521,17 +521,16 @@ describe("Empirical Challenger M3: MCP & REST Purchase List Adversarial Suite", 
       }
     });
 
-    test("rejects execution when token lacks calculate_purchase_list permission", async () => {
+    test("rejects a write tool when the token lacks mcp:write", async () => {
       const harness = createTestD1Harness({ enforceVariableLimit: true });
       try {
         const fullToken = await harness.issueToken([...mcpToolNames]);
         const { dishId } = await setupDishFixture(harness, fullToken.secret);
 
-        // Token issued WITHOUT calculate_purchase_list
         const restrictedToken = await harness.issueToken(["list_recipes", "list_ingredients"]);
 
-        const toolRes = await harness.callMcp(restrictedToken.secret, "calculate_purchase_list", {
-          dishId,
+        const toolRes = await harness.callMcp(restrictedToken.secret, "delete_recipe", {
+          id: dishId,
         });
 
         expect(toolRes.response.status).toBe(200);

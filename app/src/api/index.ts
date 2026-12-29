@@ -9,6 +9,7 @@ import { foodRoutes } from "./food-routes";
 import { imageRoutes } from "./image-routes";
 import { ingredientRoutes } from "./ingredient-routes";
 import { mealRoutes } from "./meal-routes";
+import type { McpAuthServer } from "./mcp-oauth";
 import { mcpRoutes } from "./mcp-routes";
 import { mcpTokenRoutes } from "./mcp-token-routes";
 import { settingsRoutes } from "./settings-routes";
@@ -30,6 +31,7 @@ export type ApiBindings = {
   INVENTIA_STOCK_WRITES_ENABLED?: string;
   MCP_MANAGEMENT_ENABLED?: string;
   MCP_ALLOWED_ORIGINS?: string;
+  AUTH_SERVER?: McpAuthServer;
 };
 
 declare global {

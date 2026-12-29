@@ -6,6 +6,9 @@ import { z } from "zod";
 import { api, type ApiBindings } from "./index";
 import { createDbClient } from "../db/client";
 import { createMcpTokenService } from "../services/mcp-tokens";
+import { TEST_MCP_READ_TOKEN, TEST_MCP_TOKEN, testAuthServer } from "../tests/mcp-auth-server";
+import { readOnlyMcpToolNames } from "../domain/mcp";
+import { MCP_RESOURCE_URL, protectedResourceMetadata } from "./mcp-oauth";
 
 function database() {
   const sqlite = new DatabaseSync(":memory:");
@@ -132,9 +135,13 @@ const recipeInput = {
   },
 };
 
-test("MCP HTTP requests register ingredients and recipes, record meals, and count failed tool calls", async () => {
+test("MCP HTTP requests register ingredients and recipes, and record meals, and the management API lists, reports, and revokes legacy tokens", async () => {
   const { sqlite, binding } = database();
-  const env = { DB: binding, IMAGES_BUCKET: {} as R2Bucket } as ApiBindings;
+  const env = {
+    DB: binding,
+    IMAGES_BUCKET: {} as R2Bucket,
+    AUTH_SERVER: testAuthServer,
+  } as ApiBindings;
   try {
     const tokens = createMcpTokenService(createDbClient(binding));
     const issued = await tokens.issueRoot({
@@ -163,7 +170,7 @@ test("MCP HTTP requests register ingredients and recipes, record meals, and coun
     expect(listed[0]).not.toHaveProperty("ownerSubject");
     expect(JSON.stringify(listed)).not.toContain(issued.secret);
 
-    const ingredient = await callTool(env, issued.secret, "create_ingredient", ingredientInput);
+    const ingredient = await callTool(env, TEST_MCP_TOKEN, "create_ingredient", ingredientInput);
     expect(ingredient.response.status).toBe(200);
     expect(ingredient.body.error).toBeUndefined();
     const ingredientResult = z
@@ -178,7 +185,7 @@ test("MCP HTTP requests register ingredients and recipes, record meals, and coun
         ingredients: recipeInput.recipe.ingredients.map((item) => ({ ...item, ingredientId })),
       },
     };
-    const recipe = await callTool(env, issued.secret, "create_recipe", recipeArgs, 2);
+    const recipe = await callTool(env, TEST_MCP_TOKEN, "create_recipe", recipeArgs, 2);
     expect(recipe.response.status).toBe(200);
     expect(recipe.body.error).toBeUndefined();
     const recipeResult = z
@@ -201,7 +208,7 @@ test("MCP HTTP requests register ingredients and recipes, record meals, and coun
     expect(storedRecipe.recipe_json).not.toContain('"name"');
     const meal = await callTool(
       env,
-      issued.secret,
+      TEST_MCP_TOKEN,
       "record_meal",
       {
         eatenAt: "2026-11-09T12:00:00.000Z",
@@ -217,7 +224,7 @@ test("MCP HTTP requests register ingredients and recipes, record meals, and coun
     const marker = "mcp-private-payload-marker";
     const failed = await callTool(
       env,
-      issued.secret,
+      TEST_MCP_TOKEN,
       "create_ingredient",
       { ...ingredientInput, name: "", privateMarker: marker },
       4,
@@ -228,7 +235,7 @@ test("MCP HTTP requests register ingredients and recipes, record meals, and coun
       new Request("http://localhost/api/mcp", {
         method: "POST",
         headers: {
-          Authorization: `Bearer ${issued.secret}`,
+          Authorization: `Bearer ${TEST_MCP_TOKEN}`,
           "Content-Type": "application/json",
           Accept: "application/json, text/event-stream",
         },
@@ -252,18 +259,16 @@ test("MCP HTTP requests register ingredients and recipes, record meals, and coun
     expect(batch.status).toBe(200);
     expect(Array.isArray(await batch.json())).toBe(true);
 
-    const usageRows = sqlite
-      .prepare(
-        "SELECT token_id, tool_name, utc_date, call_count FROM mcp_tool_usage_daily WHERE token_id = ?",
-      )
-      .all(issued.id) as {
-      token_id: string;
-      tool_name: string;
-      utc_date: string;
-      call_count: number;
-    }[];
-    expect(usageRows.reduce((sum, row) => sum + row.call_count, 0)).toBe(6);
-    expect(JSON.stringify(usageRows)).not.toContain(marker);
+    const createdOn = new Date();
+    for (const toolName of [
+      "create_ingredient",
+      "create_ingredient",
+      "create_recipe",
+      "record_meal",
+      "list_ingredients",
+      "list_recipes",
+    ] as const)
+      await tokens.recordToolCall(issued.id, toolName, createdOn);
     const persisted = sqlite.prepare("SELECT * FROM mcp_api_tokens WHERE id = ?").get(issued.id);
     expect(JSON.stringify(persisted)).not.toContain(marker);
 
@@ -424,19 +429,19 @@ test("MCP HTTP requests register ingredients and recipes, record meals, and coun
   }
 });
 
-test("MCP tool allowlists hide and reject tools outside the token grant", async () => {
+test("MCP hides and rejects write tools when the token lacks mcp:write", async () => {
   const { sqlite, binding } = database();
-  const env = { DB: binding, IMAGES_BUCKET: {} as R2Bucket } as ApiBindings;
+  const env = {
+    DB: binding,
+    IMAGES_BUCKET: {} as R2Bucket,
+    AUTH_SERVER: testAuthServer,
+  } as ApiBindings;
   try {
-    const issued = await createMcpTokenService(createDbClient(binding)).issueRoot({
-      name: "Read-only client",
-      allowedTools: ["list_ingredients"],
-    });
     const response = await api.fetch(
       new Request("http://localhost/api/mcp", {
         method: "POST",
         headers: {
-          Authorization: `Bearer ${issued.secret}`,
+          Authorization: `Bearer ${TEST_MCP_READ_TOKEN}`,
           "Content-Type": "application/json",
           Accept: "application/json, text/event-stream",
         },
@@ -452,8 +457,15 @@ test("MCP tool allowlists hide and reject tools outside the token grant", async 
     expect(response.status).toBe(200);
     const list = rpcResponseSchema.parse(await response.json());
     const result = z.object({ tools: z.array(z.object({ name: z.string() })) }).parse(list.result);
-    expect(result.tools.map((tool) => tool.name)).toEqual(["list_ingredients"]);
-    const lowerCaseBearer = await callTool(env, issued.secret, "list_ingredients", {}, 3, "bearer");
+    expect(result.tools.map((tool) => tool.name)).toEqual([...readOnlyMcpToolNames]);
+    const lowerCaseBearer = await callTool(
+      env,
+      TEST_MCP_READ_TOKEN,
+      "list_ingredients",
+      {},
+      3,
+      "bearer",
+    );
     expect(lowerCaseBearer.response.status).toBe(200);
     expect(lowerCaseBearer.body.error).toBeUndefined();
     const browserOrigin = "https://cho.example";
@@ -479,14 +491,14 @@ test("MCP tool allowlists hide and reject tools outside the token grant", async 
     expect(preflight.headers.get("Access-Control-Max-Age")).toBe("600");
     expect(preflight.headers.get("Vary")).toBe("Origin, Access-Control-Request-Headers");
     expect(preflight.headers.get("Access-Control-Expose-Headers")).toBe(
-      "MCP-Protocol-Version,MCP-Session-Id",
+      "WWW-Authenticate,MCP-Protocol-Version,MCP-Session-Id",
     );
 
     const browserPost = await api.fetch(
       new Request("http://localhost/api/mcp", {
         method: "POST",
         headers: {
-          Authorization: `Bearer ${issued.secret}`,
+          Authorization: `Bearer ${TEST_MCP_READ_TOKEN}`,
           "Content-Type": "application/json",
           Accept: "application/json, text/event-stream",
           Origin: browserOrigin,
@@ -498,7 +510,7 @@ test("MCP tool allowlists hide and reject tools outside the token grant", async 
     expect(browserPost.status).toBe(200);
     expect(browserPost.headers.get("Access-Control-Allow-Origin")).toBe(browserOrigin);
     expect(browserPost.headers.get("Access-Control-Expose-Headers")).toBe(
-      "MCP-Protocol-Version,MCP-Session-Id",
+      "WWW-Authenticate,MCP-Protocol-Version,MCP-Session-Id",
     );
 
     const getResponse = await api.fetch(
@@ -527,7 +539,7 @@ test("MCP tool allowlists hide and reject tools outside the token grant", async 
       new Request("http://localhost/api/mcp", {
         method: "POST",
         headers: {
-          Authorization: `Bearer ${issued.secret}`,
+          Authorization: `Bearer ${TEST_MCP_READ_TOKEN}`,
           "Content-Type": "application/json",
           Accept: "application/json, text/event-stream",
           Origin: "https://untrusted.example",
@@ -538,53 +550,8 @@ test("MCP tool allowlists hide and reject tools outside the token grant", async 
     );
     expect(rejectedOrigin.status).toBe(403);
 
-    const denied = await callTool(env, issued.secret, "create_ingredient", ingredientInput);
+    const denied = await callTool(env, TEST_MCP_READ_TOKEN, "create_ingredient", ingredientInput);
     expect(denied.body.result?.isError).toBe(true);
-    expect(sqlite.prepare("SELECT COUNT(*) AS count FROM ingredients").get()).toMatchObject({
-      count: 0,
-    });
-    expect(
-      sqlite
-        .prepare(
-          "SELECT call_count FROM mcp_tool_usage_daily WHERE tool_name = 'create_ingredient'",
-        )
-        .get(),
-    ).toMatchObject({ call_count: 1 });
-  } finally {
-    sqlite.close();
-  }
-});
-
-test("MCP does not dispatch a tool when the usage aggregate write fails", async () => {
-  const { sqlite, binding } = database();
-  const env = { DB: binding, IMAGES_BUCKET: {} as R2Bucket } as ApiBindings;
-  try {
-    const issued = await createMcpTokenService(createDbClient(binding)).issueRoot({
-      name: "Usage outage client",
-      allowedTools: ["create_ingredient"],
-    });
-    sqlite.exec(
-      "CREATE TRIGGER fail_mcp_usage BEFORE INSERT ON mcp_tool_usage_daily BEGIN SELECT RAISE(ABORT, 'usage unavailable'); END;",
-    );
-    const response = await api.fetch(
-      new Request("http://localhost/api/mcp", {
-        method: "POST",
-        headers: {
-          Authorization: `Bearer ${issued.secret}`,
-          "Content-Type": "application/json",
-          Accept: "application/json, text/event-stream",
-        },
-        body: JSON.stringify({
-          jsonrpc: "2.0",
-          id: 1,
-          method: "tools/call",
-          params: { name: "create_ingredient", arguments: ingredientInput },
-        }),
-      }),
-      env,
-    );
-    expect(response.status).toBe(503);
-    expect(await response.json()).toEqual({ error: "Usage recording failed" });
     expect(sqlite.prepare("SELECT COUNT(*) AS count FROM ingredients").get()).toMatchObject({
       count: 0,
     });
@@ -600,19 +567,15 @@ test("MCP returns HTTP 4xx for unsupported protocol version and transport valida
     DB: binding,
     IMAGES_BUCKET: {} as R2Bucket,
     MCP_ALLOWED_ORIGINS: browserOrigin,
+    AUTH_SERVER: testAuthServer,
   } as ApiBindings;
   const errorSpy = vi.spyOn(console, "error").mockImplementation(() => undefined);
   try {
-    const issued = await createMcpTokenService(createDbClient(binding)).issueRoot({
-      name: "Version negotiation client",
-      allowedTools: ["list_ingredients"],
-    });
-
     const discoverResponse = await api.fetch(
       new Request("http://localhost/api/mcp", {
         method: "POST",
         headers: {
-          Authorization: `Bearer ${issued.secret}`,
+          Authorization: `Bearer ${TEST_MCP_TOKEN}`,
           "Content-Type": "application/json",
           Accept: "application/json, text/event-stream",
           "MCP-Protocol-Version": "2026-07-28",
@@ -631,7 +594,7 @@ test("MCP returns HTTP 4xx for unsupported protocol version and transport valida
     expect(discoverResponse.headers.get("Content-Type")).toContain("application/json");
     expect(discoverResponse.headers.get("Access-Control-Allow-Origin")).toBe(browserOrigin);
     expect(discoverResponse.headers.get("Access-Control-Expose-Headers")).toBe(
-      "MCP-Protocol-Version,MCP-Session-Id",
+      "WWW-Authenticate,MCP-Protocol-Version,MCP-Session-Id",
     );
     expect(await discoverResponse.json()).toMatchObject({
       jsonrpc: "2.0",
@@ -646,7 +609,7 @@ test("MCP returns HTTP 4xx for unsupported protocol version and transport valida
       new Request("http://localhost/api/mcp", {
         method: "POST",
         headers: {
-          Authorization: `Bearer ${issued.secret}`,
+          Authorization: `Bearer ${TEST_MCP_TOKEN}`,
           "Content-Type": "application/json",
           Accept: "application/json, text/event-stream",
           "MCP-Protocol-Version": "2026-07-28",
@@ -675,7 +638,7 @@ test("MCP returns HTTP 4xx for unsupported protocol version and transport valida
       new Request("http://localhost/api/mcp", {
         method: "POST",
         headers: {
-          Authorization: `Bearer ${issued.secret}`,
+          Authorization: `Bearer ${TEST_MCP_TOKEN}`,
           "Content-Type": "text/plain",
           Accept: "application/json, text/event-stream",
         },
@@ -697,7 +660,7 @@ test("MCP returns HTTP 4xx for unsupported protocol version and transport valida
       new Request("http://localhost/api/mcp", {
         method: "POST",
         headers: {
-          Authorization: `Bearer ${issued.secret}`,
+          Authorization: `Bearer ${TEST_MCP_TOKEN}`,
           "Content-Type": "application/json",
           Accept: "text/html",
         },
@@ -719,7 +682,7 @@ test("MCP returns HTTP 4xx for unsupported protocol version and transport valida
       new Request("http://localhost/api/mcp", {
         method: "POST",
         headers: {
-          Authorization: `Bearer ${issued.secret}`,
+          Authorization: `Bearer ${TEST_MCP_TOKEN}`,
           "Content-Type": "application/json",
           Accept: "application/json, text/event-stream",
         },
@@ -755,22 +718,91 @@ test("API onError still returns HTTP 500 for unexpected non-HTTPException errors
     IMAGES_BUCKET: {} as R2Bucket,
   } as ApiBindings;
   try {
-    const response = await api.fetch(
-      new Request("http://localhost/api/mcp", {
-        method: "POST",
-        headers: {
-          Authorization: `Bearer cho_mcp_${"a".repeat(64)}`,
-          "Content-Type": "application/json",
-          Accept: "application/json, text/event-stream",
-        },
-        body: JSON.stringify({ jsonrpc: "2.0", id: 1, method: "tools/list", params: {} }),
-      }),
-      brokenEnv,
-    );
+    const response = await api.fetch(new Request("http://localhost/api/mcp/usage"), brokenEnv);
     expect(response.status).toBe(500);
     expect(await response.json()).toEqual({ error: "Internal server error" });
     expect(errorSpy).toHaveBeenCalledWith("API request failed", expect.any(Error));
   } finally {
     errorSpy.mockRestore();
   }
+});
+
+function listTools(authorization: string | undefined, env: Partial<ApiBindings>) {
+  return api.fetch(
+    new Request("http://localhost/api/mcp", {
+      method: "POST",
+      headers: {
+        ...(authorization ? { Authorization: authorization } : {}),
+        "Content-Type": "application/json",
+        Accept: "application/json, text/event-stream",
+      },
+      body: JSON.stringify({ jsonrpc: "2.0", id: 1, method: "tools/list", params: {} }),
+    }),
+    env as ApiBindings,
+  );
+}
+
+test("MCP rejects missing, unknown, expired, foreign, and under-scoped access tokens", async () => {
+  const metadata =
+    'resource_metadata="https://cho.nikomaru.dev/.well-known/oauth-protected-resource/api/mcp", scope="mcp:read mcp:write"';
+  const missing = await listTools(undefined, { AUTH_SERVER: testAuthServer });
+  expect(missing.status).toBe(401);
+  expect(missing.headers.get("WWW-Authenticate")).toBe(`Bearer ${metadata}`);
+  expect(missing.headers.get("Cache-Control")).toBe("no-store");
+
+  const valid = {
+    audience: MCP_RESOURCE_URL,
+    expiresAt: Math.floor(Date.now() / 1000) + 60,
+    scope: ["mcp:read"],
+  };
+  const respond = (value: typeof valid | null) => ({
+    AUTH_SERVER: { validateToken: () => Promise.resolve(value) },
+  });
+  for (const value of [
+    null,
+    { ...valid, audience: "https://inventia.nikomaru.dev/api/mcp" },
+    { ...valid, expiresAt: Math.floor(Date.now() / 1000) - 1 },
+  ]) {
+    const rejected = await listTools("Bearer token", respond(value));
+    expect(rejected.status).toBe(401);
+    expect(rejected.headers.get("WWW-Authenticate")).toBe(
+      `Bearer error="invalid_token", ${metadata}`,
+    );
+  }
+
+  const underScoped = await listTools("Bearer token", respond({ ...valid, scope: ["mcp:write"] }));
+  expect(underScoped.status).toBe(403);
+  expect(underScoped.headers.get("WWW-Authenticate")).toBe(
+    `Bearer error="insufficient_scope", ${metadata}`,
+  );
+});
+
+test("MCP fails closed when the authorization server is missing or unreachable", async () => {
+  const errorSpy = vi.spyOn(console, "error").mockImplementation(() => undefined);
+  try {
+    expect((await listTools("Bearer token", {})).status).toBe(503);
+    const unreachable = { validateToken: () => Promise.reject(new Error("unreachable")) };
+    expect((await listTools("Bearer token", { AUTH_SERVER: unreachable })).status).toBe(503);
+  } finally {
+    errorSpy.mockRestore();
+  }
+});
+
+test("protected resource metadata is served at both well-known paths only", async () => {
+  const base = "https://cho.nikomaru.dev/.well-known/oauth-protected-resource";
+  for (const url of [base, `${base}/api/mcp`]) {
+    const response = protectedResourceMetadata(new Request(url));
+    expect(response?.status).toBe(200);
+    expect(await response?.json()).toEqual({
+      resource: MCP_RESOURCE_URL,
+      authorization_servers: ["https://mcp-auth.nikomaru.dev"],
+      scopes_supported: ["mcp:read", "mcp:write"],
+      bearer_methods_supported: ["header"],
+      resource_name: "Cho MCP",
+    });
+    expect(protectedResourceMetadata(new Request(url, { method: "OPTIONS" }))?.status).toBe(204);
+    expect(protectedResourceMetadata(new Request(url, { method: "POST" }))?.status).toBe(405);
+  }
+  expect(protectedResourceMetadata(new Request(`${base}/other`))).toBeNull();
+  expect(protectedResourceMetadata(new Request("https://cho.nikomaru.dev/"))).toBeNull();
 });
