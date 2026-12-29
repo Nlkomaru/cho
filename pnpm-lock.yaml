@@ -34,8 +34,8 @@ importers:
         specifier: ^6.0.0
         version: 6.0.0
       '@fontsource/onest':
-        specifier: ^5.3.2
-        version: 5.3.2
+        specifier: ^6.0.0
+        version: 6.0.0
       '@hono/mcp':
         specifier: ^0.4.2
         version: 0.4.2(@modelcontextprotocol/sdk@1.32.3(zod@4.6.7))(hono-rate-limiter@0.5.4(hono@5.0.6))(hono@5.0.6)(zod@4.6.7)
@@ -1012,8 +1012,8 @@ packages:
   '@fontsource/noto-sans-jp@6.0.0':
     resolution: {integrity: sha512-lBzmqE1RtFobYYG/YBDA7EdVw77bY704uz20iy0jDpwG75/dllVHIyAcVgd/Tafgcvnz9nRlfAnhSj0AtQBnkA==}
 
-  '@fontsource/onest@5.3.2':
-    resolution: {integrity: sha512-71KtKtNMC+9uKX7A6y4pOnfO9SKfiIb7zpOpTFme1ZnTo3V2kxgMrsw990kAogutUBUqW0kntA59ruDl/0z2pw==}
+  '@fontsource/onest@6.0.0':
+    resolution: {integrity: sha512-U7HM8MbQCCIiF9ccBhUYDoGmkjJVzTvkDoGC7r7axA0V7Qx1iB1vX1Dtb8DuTcHogbYKoCpxvW4Asd8e4cmOrg==}
 
   '@hono/mcp@0.4.2':
     resolution: {integrity: sha512-1MMV44C1bjSEbK+LbVE334IDrTVTNeGw+KuLWcAQdS3okRYtlUDQikOvYvIA/RVhLuP5wLFtVDeSa7QB2sa5xw==}
@@ -5660,7 +5660,7 @@ snapshots:
 
   '@fontsource/noto-sans-jp@6.0.0': {}
 
-  '@fontsource/onest@5.3.2': {}
+  '@fontsource/onest@6.0.0': {}
 
   '@hono/mcp@0.4.2(@modelcontextprotocol/sdk@1.32.3(zod@4.6.7))(hono-rate-limiter@0.5.4(hono@5.0.6))(hono@5.0.6)(zod@4.6.7)':
     dependencies:
