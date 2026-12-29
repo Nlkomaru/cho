@@ -1,5 +1,6 @@
 import { Scalar } from "@scalar/hono-api-reference";
 import { createRoute, OpenAPIHono } from "@hono/zod-openapi";
+import { HTTPException } from "hono/http-exception";
 import { z } from "zod";
 
 import { aiRoutes } from "./ai-routes";
@@ -122,6 +123,11 @@ api.openapi(schemaRoute, (context) => {
 
 api.notFound((context) => context.json({ error: "Not found" }, 404));
 api.onError((error, context) => {
+  if (error instanceof HTTPException) {
+    if (error.status >= 500) console.error("API request failed", error);
+    const response = error.getResponse();
+    return context.newResponse(response.body, response);
+  }
   console.error("API request failed", error);
   return context.json({ error: "Internal server error" }, 500);
 });

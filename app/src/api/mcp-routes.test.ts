@@ -1,6 +1,6 @@
 import { readdirSync, readFileSync } from "node:fs";
 import { DatabaseSync, type SQLInputValue } from "node:sqlite";
-import { expect, test } from "vite-plus/test";
+import { expect, test, vi } from "vite-plus/test";
 import { z } from "zod";
 
 import { api, type ApiBindings } from "./index";
@@ -590,5 +590,187 @@ test("MCP does not dispatch a tool when the usage aggregate write fails", async 
     });
   } finally {
     sqlite.close();
+  }
+});
+
+test("MCP returns HTTP 4xx for unsupported protocol version and transport validation errors, and negotiates initialize fallback", async () => {
+  const { sqlite, binding } = database();
+  const browserOrigin = "https://cho.example";
+  const browserEnv = {
+    DB: binding,
+    IMAGES_BUCKET: {} as R2Bucket,
+    MCP_ALLOWED_ORIGINS: browserOrigin,
+  } as ApiBindings;
+  const errorSpy = vi.spyOn(console, "error").mockImplementation(() => undefined);
+  try {
+    const issued = await createMcpTokenService(createDbClient(binding)).issueRoot({
+      name: "Version negotiation client",
+      allowedTools: ["list_ingredients"],
+    });
+
+    const discoverResponse = await api.fetch(
+      new Request("http://localhost/api/mcp", {
+        method: "POST",
+        headers: {
+          Authorization: `Bearer ${issued.secret}`,
+          "Content-Type": "application/json",
+          Accept: "application/json, text/event-stream",
+          "MCP-Protocol-Version": "2026-07-28",
+          Origin: browserOrigin,
+        },
+        body: JSON.stringify({
+          jsonrpc: "2.0",
+          id: 1,
+          method: "server/discover",
+          params: {},
+        }),
+      }),
+      browserEnv,
+    );
+    expect(discoverResponse.status).toBe(400);
+    expect(discoverResponse.headers.get("Content-Type")).toContain("application/json");
+    expect(discoverResponse.headers.get("Access-Control-Allow-Origin")).toBe(browserOrigin);
+    expect(discoverResponse.headers.get("Access-Control-Expose-Headers")).toBe(
+      "MCP-Protocol-Version,MCP-Session-Id",
+    );
+    expect(await discoverResponse.json()).toMatchObject({
+      jsonrpc: "2.0",
+      id: null,
+      error: {
+        code: -32000,
+        message: expect.stringContaining("Unsupported protocol version"),
+      },
+    });
+
+    const initResponse = await api.fetch(
+      new Request("http://localhost/api/mcp", {
+        method: "POST",
+        headers: {
+          Authorization: `Bearer ${issued.secret}`,
+          "Content-Type": "application/json",
+          Accept: "application/json, text/event-stream",
+          "MCP-Protocol-Version": "2026-07-28",
+        },
+        body: JSON.stringify({
+          jsonrpc: "2.0",
+          id: 2,
+          method: "initialize",
+          params: {
+            protocolVersion: "2026-07-28",
+            capabilities: {},
+            clientInfo: { name: "Cloudflare-MCP-Portal", version: "1.0.0" },
+          },
+        }),
+      }),
+      browserEnv,
+    );
+    expect(initResponse.status).toBe(200);
+    expect(await initResponse.json()).toMatchObject({
+      jsonrpc: "2.0",
+      id: 2,
+      result: expect.objectContaining({ protocolVersion: "2025-11-25" }),
+    });
+
+    const wrongContentType = await api.fetch(
+      new Request("http://localhost/api/mcp", {
+        method: "POST",
+        headers: {
+          Authorization: `Bearer ${issued.secret}`,
+          "Content-Type": "text/plain",
+          Accept: "application/json, text/event-stream",
+        },
+        body: "{}",
+      }),
+      browserEnv,
+    );
+    expect(wrongContentType.status).toBe(415);
+    expect(await wrongContentType.json()).toMatchObject({
+      jsonrpc: "2.0",
+      id: null,
+      error: {
+        code: -32000,
+        message: expect.stringContaining("Unsupported Media Type"),
+      },
+    });
+
+    const wrongAccept = await api.fetch(
+      new Request("http://localhost/api/mcp", {
+        method: "POST",
+        headers: {
+          Authorization: `Bearer ${issued.secret}`,
+          "Content-Type": "application/json",
+          Accept: "text/html",
+        },
+        body: JSON.stringify({ jsonrpc: "2.0", id: 3, method: "tools/list", params: {} }),
+      }),
+      browserEnv,
+    );
+    expect(wrongAccept.status).toBe(406);
+    expect(await wrongAccept.json()).toMatchObject({
+      jsonrpc: "2.0",
+      id: null,
+      error: {
+        code: -32000,
+        message: expect.stringContaining("Not Acceptable"),
+      },
+    });
+
+    const malformedJson = await api.fetch(
+      new Request("http://localhost/api/mcp", {
+        method: "POST",
+        headers: {
+          Authorization: `Bearer ${issued.secret}`,
+          "Content-Type": "application/json",
+          Accept: "application/json, text/event-stream",
+        },
+        body: "{invalid-json",
+      }),
+      browserEnv,
+    );
+    expect(malformedJson.status).toBe(400);
+    expect(await malformedJson.json()).toMatchObject({
+      jsonrpc: "2.0",
+      id: null,
+      error: {
+        code: -32700,
+        message: "Parse error",
+      },
+    });
+
+    expect(errorSpy).not.toHaveBeenCalled();
+  } finally {
+    errorSpy.mockRestore();
+    sqlite.close();
+  }
+});
+
+test("API onError still returns HTTP 500 for unexpected non-HTTPException errors", async () => {
+  const errorSpy = vi.spyOn(console, "error").mockImplementation(() => undefined);
+  const brokenEnv = {
+    DB: {
+      prepare() {
+        throw new Error("D1 unavailable");
+      },
+    } as unknown as D1Database,
+    IMAGES_BUCKET: {} as R2Bucket,
+  } as ApiBindings;
+  try {
+    const response = await api.fetch(
+      new Request("http://localhost/api/mcp", {
+        method: "POST",
+        headers: {
+          Authorization: `Bearer cho_mcp_${"a".repeat(64)}`,
+          "Content-Type": "application/json",
+          Accept: "application/json, text/event-stream",
+        },
+        body: JSON.stringify({ jsonrpc: "2.0", id: 1, method: "tools/list", params: {} }),
+      }),
+      brokenEnv,
+    );
+    expect(response.status).toBe(500);
+    expect(await response.json()).toEqual({ error: "Internal server error" });
+    expect(errorSpy).toHaveBeenCalledWith("API request failed", expect.any(Error));
+  } finally {
+    errorSpy.mockRestore();
   }
 });
