@@ -5,6 +5,7 @@ ROOT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)"
 APP_DIR="$ROOT_DIR/app"
 PERSIST_DIR="$(mktemp -d "${TMPDIR:-/tmp}/cho-worker-smoke.XXXXXX")"
 CONFIG_FILE="$(mktemp "$APP_DIR/.wrangler-smoke.XXXXXX.jsonc")"
+AUTH_CONFIG_FILE="$PERSIST_DIR/mcp-auth.json"
 LOG_FILE="$PERSIST_DIR/wrangler.log"
 SERVER_PID=""
 BASE_URL="http://127.0.0.1:8791"
@@ -42,9 +43,25 @@ config = config.replace(/"remote"\s*:\s*(?:true|false)/g, '"remote": false');
 await writeFile(outputPath, config);
 NODE
 
+# Stands in for the shared mcp-auth Worker behind the AUTH_SERVER service binding.
+cat >"$PERSIST_DIR/mcp-auth.js" <<'JS'
+import { WorkerEntrypoint } from "cloudflare:workers";
+const scopes = { "smoke-read-write": ["mcp:read", "mcp:write"], "smoke-read": ["mcp:read"] };
+export default class extends WorkerEntrypoint {
+  fetch() {
+    return new Response(null, { status: 404 });
+  }
+  validateToken(resource, token) {
+    const scope = scopes[token];
+    return scope ? { audience: resource, expiresAt: Math.floor(Date.now() / 1000) + 600, scope } : null;
+  }
+}
+JS
+printf '{"name":"mcp-auth","main":"mcp-auth.js","compatibility_date":"2026-08-26"}' >"$AUTH_CONFIG_FILE"
+
 cd "$APP_DIR"
 CI=true pnpm exec wrangler d1 migrations apply DB --local --persist-to "$PERSIST_DIR" --config "$CONFIG_FILE" </dev/null
-pnpm exec wrangler dev --local --ip 127.0.0.1 --port 8791 --persist-to "$PERSIST_DIR" --config "$CONFIG_FILE" >"$LOG_FILE" 2>&1 &
+pnpm exec wrangler dev --local --ip 127.0.0.1 --port 8791 --persist-to "$PERSIST_DIR" --config "$CONFIG_FILE" --config "$AUTH_CONFIG_FILE" >"$LOG_FILE" 2>&1 &
 SERVER_PID=$!
 
 request() {
@@ -78,6 +95,11 @@ unauth_status="$(request POST /api/mcp "$unauth_mcp_body" \
   --data '{"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"list_ingredients","arguments":{}}}')"
 assert_status "$unauth_status" 401 'Unauthenticated POST /api/mcp'
 
+metadata_body="$PERSIST_DIR/mcp-metadata.json"
+metadata_status="$(request GET /.well-known/oauth-protected-resource/api/mcp "$metadata_body")"
+assert_status "$metadata_status" 200 'GET protected resource metadata'
+[[ "$(cat "$metadata_body")" == *'"resource":"https://cho.nikomaru.dev/api/mcp"'* ]] || fail_with_logs "Unexpected protected resource metadata: $(cat "$metadata_body")"
+
 token_issue_body="$PERSIST_DIR/mcp-token-issue.json"
 token_issue_status="$(request POST /api/mcp/tokens "$token_issue_body" \
   -H 'Content-Type: application/json' \
@@ -110,9 +132,17 @@ if (!Array.isArray(data.tokens) || !data.tokens.some((t) => t.id === tokenId))
   throw new Error("GET /api/mcp/tokens did not list issued token");
 NODE
 
+static_mcp_body="$PERSIST_DIR/mcp-static.json"
+static_status="$(request POST /api/mcp "$static_mcp_body" \
+  -H "Authorization: Bearer $mcp_token" \
+  -H 'Content-Type: application/json' \
+  -H 'Accept: application/json, text/event-stream' \
+  --data '{"jsonrpc":"2.0","id":4,"method":"tools/call","params":{"name":"list_ingredients","arguments":{}}}')"
+assert_status "$static_status" 401 'Static client key POST /api/mcp'
+
 mcp_body="$PERSIST_DIR/mcp-list.json"
 mcp_status="$(request POST /api/mcp "$mcp_body" \
-  -H "Authorization: Bearer $mcp_token" \
+  -H "Authorization: Bearer smoke-read-write" \
   -H 'Content-Type: application/json' \
   -H 'Accept: application/json, text/event-stream' \
   --data '{"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"list_ingredients","arguments":{}}}')"
@@ -126,16 +156,16 @@ NODE
 
 denied_mcp_body="$PERSIST_DIR/mcp-denied.json"
 denied_status="$(request POST /api/mcp "$denied_mcp_body" \
-  -H "Authorization: Bearer $mcp_token" \
+  -H "Authorization: Bearer smoke-read" \
   -H 'Content-Type: application/json' \
   -H 'Accept: application/json, text/event-stream' \
   --data '{"jsonrpc":"2.0","id":2,"method":"tools/call","params":{"name":"record_meal","arguments":{}}}')"
-assert_status "$denied_status" 200 'POST /api/mcp disallowed tool'
+assert_status "$denied_status" 200 'POST /api/mcp write tool with a read-only token'
 node --input-type=module - "$denied_mcp_body" <<'NODE'
 import { readFile } from "node:fs/promises";
 const response = JSON.parse(await readFile(process.argv[2], "utf8"));
 if (!response.result?.isError && !response.error)
-  throw new Error("POST /api/mcp allowed a tool outside allowedTools");
+  throw new Error("POST /api/mcp allowed a write tool without mcp:write");
 NODE
 
 preflight_headers="$PERSIST_DIR/mcp-preflight.headers"
@@ -167,7 +197,7 @@ browser_mcp_headers="$PERSIST_DIR/mcp-browser.headers"
 browser_mcp_body="$PERSIST_DIR/mcp-browser.json"
 browser_mcp_status="$(request POST /api/mcp "$browser_mcp_body" \
   -D "$browser_mcp_headers" \
-  -H "Authorization: Bearer $mcp_token" \
+  -H "Authorization: Bearer smoke-read-write" \
   -H 'Content-Type: application/json' \
   -H 'Accept: application/json, text/event-stream' \
   -H "Origin: $MCP_SMOKE_ORIGIN" \
@@ -199,27 +229,10 @@ NODE
 usage_body="$PERSIST_DIR/mcp-usage.json"
 usage_status="$(request GET /api/mcp/usage "$usage_body")"
 assert_status "$usage_status" 200 'GET /api/mcp/usage'
-node --input-type=module - "$usage_body" "$mcp_token_id" <<'NODE'
-import { readFile } from "node:fs/promises";
-const [bodyFile, tokenId] = process.argv.slice(2);
-const data = JSON.parse(await readFile(bodyFile, "utf8"));
-if (!data.summary || typeof data.summary.totalCalls !== "number" || data.summary.totalCalls < 1)
-  throw new Error(`GET /api/mcp/usage summary.totalCalls must be >= 1, got ${data.summary?.totalCalls}`);
-if (!Array.isArray(data.usage) || !data.usage.some((u) => u.tokenId === tokenId && u.totalCalls >= 1))
-  throw new Error("GET /api/mcp/usage did not record calls for token");
-NODE
 
 delete_status="$(request DELETE "/api/mcp/tokens/$mcp_token_id" "$PERSIST_DIR/mcp-token-delete.body")"
 assert_status "$delete_status" 204 "DELETE /api/mcp/tokens/$mcp_token_id"
-
-revoked_mcp_body="$PERSIST_DIR/mcp-revoked.json"
-revoked_status="$(request POST /api/mcp "$revoked_mcp_body" \
-  -H "Authorization: Bearer $mcp_token" \
-  -H 'Content-Type: application/json' \
-  -H 'Accept: application/json, text/event-stream' \
-  --data '{"jsonrpc":"2.0","id":4,"method":"tools/call","params":{"name":"list_ingredients","arguments":{}}}')"
 unset mcp_token mcp_token_id
-assert_status "$revoked_status" 401 'Revoked token POST /api/mcp'
 
 home_body="$PERSIST_DIR/home.html"
 status="$(request GET / "$home_body")"

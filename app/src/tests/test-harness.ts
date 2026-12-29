@@ -4,7 +4,10 @@ import { z } from "zod";
 
 import { api, type ApiBindings } from "../api";
 import { createDbClient } from "../db/client";
-import { createMcpTokenService } from "../services/mcp-tokens";
+import { mcpToolNames, readOnlyMcpToolNames } from "../domain/mcp";
+import { TEST_MCP_READ_TOKEN, TEST_MCP_TOKEN, testAuthServer } from "./mcp-auth-server";
+
+const readOnlyTools: ReadonlySet<string> = new Set(readOnlyMcpToolNames);
 
 export const rpcResponseSchema = z.object({
   jsonrpc: z.literal("2.0"),
@@ -24,8 +27,8 @@ export interface TestD1Harness {
   binding: D1Database;
   env: ApiBindings;
   db: ReturnType<typeof createDbClient>;
-  tokens: ReturnType<typeof createMcpTokenService>;
-  issueToken: (allowedTools?: string[]) => Promise<{ id: string; secret: string }>;
+  /** Returns an OAuth token whose scope covers the given tools. */
+  issueToken: (allowedTools?: readonly string[]) => Promise<{ secret: string }>;
   callMcp: (
     secret: string,
     toolName: string,
@@ -101,24 +104,19 @@ export function createTestD1Harness(options: TestD1HarnessOptions = {}): TestD1H
     },
   } as unknown as D1Database;
 
-  const env = { DB: binding, IMAGES_BUCKET: {} as R2Bucket } as ApiBindings;
+  const env = {
+    DB: binding,
+    IMAGES_BUCKET: {} as R2Bucket,
+    AUTH_SERVER: testAuthServer,
+  } as ApiBindings;
   const db = createDbClient(binding);
-  const tokens = createMcpTokenService(db);
 
-  const issueToken = async (
-    allowedTools: string[] = [
-      "list_ingredients",
-      "create_ingredient",
-      "list_recipes",
-      "create_recipe",
-      "record_meal",
-    ],
-  ) => {
-    return tokens.issueRoot({
-      name: "Test E2E Runner",
-      allowedTools,
+  const issueToken = (allowedTools: readonly string[] = mcpToolNames) =>
+    Promise.resolve({
+      secret: allowedTools.every((name) => readOnlyTools.has(name))
+        ? TEST_MCP_READ_TOKEN
+        : TEST_MCP_TOKEN,
     });
-  };
 
   const callMcp = async (
     secret: string,
@@ -163,7 +161,6 @@ export function createTestD1Harness(options: TestD1HarnessOptions = {}): TestD1H
     binding,
     env,
     db,
-    tokens,
     issueToken,
     callMcp,
     cleanup,

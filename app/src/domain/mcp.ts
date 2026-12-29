@@ -35,6 +35,21 @@ export const mcpToolNames = [
   "delete_meal",
 ] as const;
 
+/** Tools available to access tokens that carry only the read scope. */
+export const readOnlyMcpToolNames = [
+  "list_ingredients",
+  "get_ingredient",
+  "search_inventia_items",
+  "get_ingredient_stock",
+  "list_recipes",
+  "get_recipe",
+  "calculate_purchase_list",
+  "list_foods",
+  "get_food",
+  "list_meals",
+  "get_meal",
+] as const satisfies readonly (typeof mcpToolNames)[number][];
+
 /** Tools that existed before per-token permissions covered the newer write tools. */
 export const legacyMcpToolNames = [
   "list_ingredients",
