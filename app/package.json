@@ -20,7 +20,7 @@
     "@better-auth/api-key": "1.7.32",
     "@chakra-ui/react": "^3.31.0",
     "@emotion/react": "^11.14.0",
-    "@fontsource/jetbrains-mono": "^5.3.1",
+    "@fontsource/jetbrains-mono": "^6.0.0",
     "@fontsource/noto-sans-jp": "^6.0.0",
     "@fontsource/onest": "^5.3.2",
     "@hono/mcp": "^0.4.2",
