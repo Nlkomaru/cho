@@ -48,7 +48,7 @@ jobs:
           project: "cho"
           env: "production"
 
-      - uses: voidzero-dev/setup-vp@v1.23.2
+      - uses: voidzero-dev/setup-vp@v1.23.3
         with:
           node-version-file: .node-version
           cache: true
